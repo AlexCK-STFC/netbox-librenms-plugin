@@ -5,6 +5,18 @@ The **Cables** tab on a device's LibreNMS sync page builds cable rows from Libre
 - **Network links** — LibreNMS LLDP/CDP neighbour data (`links`). Both the local and the remote interface must resolve to NetBox objects for the row to be syncable.
 - **Serial console ports** — console-server serial lines that LibreNMS models as *sensors*, not interfaces (see below). These rows carry a **Serial** badge and sync to `ConsoleServerPort ↔ ConsolePort` cables.
 
+## How the remote interface is matched
+
+For a network link, the plugin first resolves the remote **device** (by LibreNMS device ID, else by hostname), then looks for the remote **interface** on that device in this order:
+
+1. **LibreNMS port ID** — an interface bound to the same LibreNMS port as the row's `remote_port_id`.
+2. **Name** — an interface whose name exactly equals (case-sensitive) the advertised remote port, or one of the other names LibreNMS knows for that port.
+3. **MAC address** — only when no interface has the advertised name *and* the advertised remote port is a MAC address (`aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff` or `aabb.ccdd.eeff`, any case). The row matches the interface on the remote device that carries that MAC address in NetBox.
+
+The MAC step exists for switches that report LLDP port ID subtype 3 (*MAC address*), such as Dell OS10: the neighbour's port is advertised as its MAC rather than a name like `enp1s1`. The match is deliberately strict. It uses the interface's MAC address objects, only on the remote device, and a MAC carried by more than one interface on that device is treated as unresolved (use the **pick-remote** button instead). An interface whose *name* matches always wins over a MAC match.
+
+A neighbour that LibreNMS does not monitor has no LibreNMS port ID, so it relies on steps 2 and 3.
+
 ## Serial console ports
 
 Console servers (e.g. Avocent ACS, Cisco IOS async lines) don't expose their serial ports in the SNMP interface table, so they never appear in LibreNMS port listings. LibreNMS instead models them as **state sensors** in the "Serial Ports" group. The plugin maps those sensors to console-port cable rows:
