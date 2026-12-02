@@ -141,6 +141,7 @@ class TestNormalLinkContextResolution:
             "remote_owner_by_link",
             "interfaces_by_pk",
             "interfaces_by_name",
+            "interfaces_by_mac",
             "interface_ids_by_device",
             "visible_interface_ids",
             "visible_owner_ids",
@@ -289,6 +290,46 @@ class TestNormalLinkContextIndexes:
         context = _view()._build_normal_link_context(scenario.links, scenario.local_a, SERVER_KEY)
 
         assert context["interfaces_by_name"][(scenario.local_a.pk, "Gi0/1")] == [scenario.local_iface_a]
+
+    def test_a_mac_remote_port_name_resolves_to_the_interface_with_that_mac(self):
+        """LLDP port ID subtype 3 advertises the neighbour's MAC; the interface is named differently."""
+        from dcim.models import MACAddress
+
+        local = make_device("ctx-mac-local")
+        make_interface(local, "Gi0/1")
+        remote = make_device("ctx-mac-remote")
+        carrier = make_interface(remote, "enp1s1")
+        MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=carrier)
+        link = _link(local_port="Gi0/1", remote_device="ctx-mac-remote", remote_port="1c:34:da:72:36:7e")
+        view = _view()
+
+        context = view._build_normal_link_context([link], local, SERVER_KEY)
+        enriched = view.process_remote_device(
+            link, "ctx-mac-remote", None, server_key=SERVER_KEY, normal_context=context
+        )
+
+        assert context["interfaces_by_mac"][(remote.pk, "1C:34:DA:72:36:7E")] == [carrier]
+        assert enriched["netbox_remote_interface_id"] == carrier.pk
+        assert enriched["remote_port_name"] == "enp1s1"
+
+    def test_a_mac_shared_by_two_remote_interfaces_stays_unresolved(self):
+        from dcim.models import MACAddress
+
+        local = make_device("ctx-mac-dup-local")
+        make_interface(local, "Gi0/1")
+        remote = make_device("ctx-mac-dup-remote")
+        for name in ("enp1s1", "enp1s2"):
+            MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=make_interface(remote, name))
+        link = _link(local_port="Gi0/1", remote_device="ctx-mac-dup-remote", remote_port="1c:34:da:72:36:7e")
+        view = _view()
+
+        context = view._build_normal_link_context([link], local, SERVER_KEY)
+        enriched = view.process_remote_device(
+            link, "ctx-mac-dup-remote", None, server_key=SERVER_KEY, normal_context=context
+        )
+
+        assert "netbox_remote_interface_id" not in enriched
+        assert enriched["remote_port_name"] == "1c:34:da:72:36:7e"
 
     def test_the_id_index_is_keyed_by_device_and_librenms_id(self):
         scenario = _Scenario("ctx-id-index")

@@ -32,6 +32,7 @@ from netbox_librenms_plugin.server_mappings import (
     mapped_device_servers,
     mark_migrated,
     merge_links,
+    mac_name_candidates,
     name_match_may_be_port,
     read_mapping,
     read_mappings,
@@ -605,6 +606,48 @@ class TestPortLookups:
         named = make_interface(device, "eth0")
 
         assert resolve_device_port(device, server="p", port_id=5, name_candidates=["eth0"]) == named
+
+    def test_mac_name_candidates_normalises_mac_forms_and_ignores_other_names(self):
+        forms = ["1c:34:da:72:36:7e", "1C-34-DA-72-36-7E", "1c34.da72.367e"]
+
+        assert mac_name_candidates(forms) == {"1C:34:DA:72:36:7E"}
+        assert mac_name_candidates(["enp1s1", "ethernet1/1/1", "1c:34:da:72:36", "", None, 5]) == set()
+
+    def test_a_mac_port_name_resolves_to_the_interface_with_that_mac(self):
+        from dcim.models import MACAddress
+
+        device = _dev()
+        carrier = make_interface(device, "enp1s1")
+        make_interface(device, "enp1s2")
+        MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=carrier)
+
+        assert resolve_device_port(device, server="p", port_id=None, name_candidates=["1c:34:da:72:36:7e"]) == carrier
+        assert resolve_device_port(device, server="p", port_id=None, name_candidates=["1c:34:da:72:36:7f"]) is None
+
+    def test_a_mac_shared_by_two_interfaces_does_not_resolve(self):
+        from dcim.models import MACAddress
+
+        device = _dev()
+        for name in ("enp1s1", "enp1s2"):
+            MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=make_interface(device, name))
+
+        assert resolve_device_port(device, server="p", port_id=None, name_candidates=["1c:34:da:72:36:7e"]) is None
+
+    def test_an_interface_named_by_the_mac_wins_over_a_mac_match(self):
+        from dcim.models import MACAddress
+
+        device = _dev()
+        named = make_interface(device, "1c:34:da:72:36:7e")
+        MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=make_interface(device, "enp1s1"))
+
+        assert resolve_device_port(device, server="p", port_id=None, name_candidates=["1c:34:da:72:36:7e"]) == named
+
+    def test_a_mac_on_another_device_does_not_resolve(self):
+        from dcim.models import MACAddress
+
+        MACAddress.objects.create(mac_address="1C:34:DA:72:36:7E", assigned_object=make_interface(_dev(), "enp1s1"))
+
+        assert resolve_device_port(_dev(), server="p", port_id=None, name_candidates=["1c:34:da:72:36:7e"]) is None
 
 
 @pytest.mark.django_db

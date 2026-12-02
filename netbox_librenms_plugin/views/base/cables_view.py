@@ -39,6 +39,7 @@ from netbox_librenms_plugin.server_mappings import (
     MappingRole,
     find_port_owner,
     identity_q,
+    mac_name_candidates,
     name_match_may_be_port,
     read_mapping,
     resolve_device_port,
@@ -667,7 +668,7 @@ class BaseCableTableView(
             for link in normal_links
             if (manual_id := coerce_librenms_id(link.get("manual_remote_id"))) is not None
         }
-        candidate_specs = defaultdict(lambda: {"names": set(), "ids": set()})
+        candidate_specs = defaultdict(lambda: {"names": set(), "ids": set(), "macs": set()})
         for link in normal_links:
             local_owner = local_owner_by_link.get(id(link))
             if local_owner is not None:
@@ -680,7 +681,9 @@ class BaseCableTableView(
                     candidate_specs[local_owner.pk]["ids"].add(local_id)
             remote_owner = remote_owner_by_link.get(id(link))
             if remote_owner is not None:
-                candidate_specs[remote_owner.pk]["names"].update(_remote_port_name_candidates(link))
+                remote_names = _remote_port_name_candidates(link)
+                candidate_specs[remote_owner.pk]["names"].update(remote_names)
+                candidate_specs[remote_owner.pk]["macs"].update(mac_name_candidates(remote_names))
                 if (remote_id := remote_port_ref(link)) is not None:
                     candidate_specs[remote_owner.pk]["ids"].add(remote_id)
         return manual_ids, candidate_specs
@@ -697,6 +700,13 @@ class BaseCableTableView(
             for owner_id, names in named_candidate_items[offset : offset + 64]:
                 candidate_q |= Q(device_id=owner_id, name__in=names)
             candidate_pks.update(Interface.objects.filter(candidate_q).values_list("pk", flat=True))
+        for owner_id, evidence in sorted(candidate_specs.items()):
+            if evidence["macs"]:
+                candidate_pks.update(
+                    Interface.objects.filter(device_id=owner_id, mac_addresses__mac_address__in=evidence["macs"])
+                    .values_list("pk", flat=True)
+                    .distinct()
+                )
         id_candidate_items = [
             (owner_id, port_id)
             for owner_id, evidence in sorted(candidate_specs.items())
@@ -717,6 +727,7 @@ class BaseCableTableView(
             Interface.objects.filter(pk__in=candidate_pks)
             .select_related("device", "cable", "parent__cable")
             .prefetch_related(
+                "mac_addresses",
                 "cable__tags",
                 "cable__terminations__termination",
                 "parent__cable__tags",
@@ -727,10 +738,14 @@ class BaseCableTableView(
         owner_ids.update(interface.device_id for interface in catalog_interfaces if interface.pk in manual_ids)
         interface_ids_by_device = defaultdict(list)
         interfaces_by_name = defaultdict(list)
+        interfaces_by_mac = defaultdict(list)
         interfaces_by_pk = {}
         for interface in catalog_interfaces:
             interfaces_by_pk[interface.pk] = interface
             interfaces_by_name[(interface.device_id, interface.name)].append(interface)
+            for mac in interface.mac_addresses.all():
+                for normalized in mac_name_candidates([str(mac.mac_address)]):
+                    interfaces_by_mac[(interface.device_id, normalized)].append(interface)
             interface_librenms_id = read_mapping(interface).own_id(server_key)
             if interface_librenms_id is not None:
                 interface_ids_by_device[(interface.device_id, interface_librenms_id)].append(interface)
@@ -745,6 +760,7 @@ class BaseCableTableView(
             "server_key": server_key,
             "interfaces_by_pk": interfaces_by_pk,
             "interfaces_by_name": interfaces_by_name,
+            "interfaces_by_mac": interfaces_by_mac,
             "interface_ids_by_device": interface_ids_by_device,
             "visible_interface_ids": set(
                 self._viewable_queryset(Interface).filter(pk__in=interfaces_by_pk).values_list("pk", flat=True)
@@ -820,6 +836,13 @@ class BaseCableTableView(
             for name in candidate_names
             for interface in context["interfaces_by_name"].get((device.pk, name), ())
         }
+        if not matches:
+            # A MAC advertised as the port name (LLDP port ID subtype 3) matches the interface MAC.
+            matches = {
+                interface.pk: interface
+                for mac in mac_name_candidates(candidate_names)
+                for interface in context["interfaces_by_mac"].get((device.pk, mac), ())
+            }
         if len(matches) != 1:
             return None
         interface = next(iter(matches.values()))

@@ -14,6 +14,7 @@ mapping, puts the change on the row, and calls the writer's own save once.
 
 import copy
 import logging
+import re
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -532,6 +533,28 @@ def port_holders(port_ids: Iterable, *, server: str) -> dict[int, tuple[str, int
     return holders
 
 
+_MAC_NAME_RE = re.compile(
+    r"^(?:[0-9a-f]{2}([:-])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}|[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})$",
+    re.IGNORECASE,
+)
+
+
+def mac_name_candidates(names: Iterable) -> set[str]:
+    """
+    Return the names that are MAC addresses, as ``AA:BB:CC:DD:EE:FF``.
+
+    LLDP port ID subtype 3 (MAC address) makes a switch advertise the neighbour's interface MAC
+    as the remote port name, e.g. Dell OS10. The name never matches an interface name, but it
+    does match the interface's MAC address.
+    """
+    macs = set()
+    for name in names:
+        if isinstance(name, str) and _MAC_NAME_RE.match(name.strip()):
+            digits = re.sub(r"[^0-9a-fA-F]", "", name).upper()
+            macs.add(":".join(digits[i : i + 2] for i in range(0, 12, 2)))
+    return macs
+
+
 def resolve_device_port(device, *, server: str, port_id, name_candidates: Iterable[str]):
     """Resolve one Interface of *device* by its own LibreNMS port ID first, then by name."""
     interfaces = device.interfaces.all()
@@ -548,6 +571,10 @@ def resolve_device_port(device, *, server: str, port_id, name_candidates: Iterab
     if not names:
         return None
     matches = list(interfaces.filter(name__in=names).order_by("pk")[:2])
+    if not matches and (macs := mac_name_candidates(names)):
+        # No interface carries the advertised name, but the name is a MAC: match it on the
+        # interface MAC. Only a single unambiguous interface counts.
+        matches = list(interfaces.filter(mac_addresses__mac_address__in=macs).distinct().order_by("pk")[:2])
     if len(matches) != 1 or not name_match_may_be_port(matches[0], server=server, port_id=port_id):
         return None
     return matches[0]
